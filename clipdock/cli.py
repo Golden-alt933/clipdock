@@ -105,6 +105,12 @@ def download(args):
                 print(f"Downloading: {value:.1f}%" if value is not None else "Downloading…", flush=True)
             elif kind == "processing":
                 print("Finishing file…", flush=True)
+            elif kind == "verifying":
+                print("Checking every frame…", flush=True)
+            elif kind == "retrying":
+                print("Some frames were missing or damaged; downloading again…", flush=True)
+            elif kind == "converting" and event.get("reason") == "timing":
+                print("Rebuilding at a constant frame rate so editing apps show every frame…", flush=True)
             elif kind == "converting":
                 print(f"Converting {event.get('video_codec') or 'video'} to H.264 so editing apps can open it…",
                       flush=True)

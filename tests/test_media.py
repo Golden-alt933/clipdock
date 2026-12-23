@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,8 +23,12 @@ class MediaTests(unittest.TestCase):
                 "Instagram's public API path needs yt-dlp's curl-cffi extra",
             )
 
-    def run_worker(self, output_format="mp4", bitrate="320", extra=None, formats=None):
-        captured = {"converted": []}
+    CLEAN = {"readable": True, "damaged": False, "vcodec": "h264", "pix_fmt": "yuv420p", "acodec": "aac",
+             "gaps": 0, "uneven": 0, "frames": 300, "errors": ""}
+
+    def run_worker(self, output_format="mp4", bitrate="320", extra=None, formats=None, reports=None):
+        captured = {"converted": [], "downloads": 0, "checked": []}
+        reports = list(reports or [])
         original = yt_dlp.YoutubeDL
         with tempfile.TemporaryDirectory() as folder:
             def create(options):
@@ -36,6 +41,7 @@ class MediaTests(unittest.TestCase):
                 downloader.extract_info = lambda *args, **kwargs: info
                 def process(selected):
                     captured["selected"] = selected
+                    captured["downloads"] += 1
                     extension = "m4a" if output_format == "audio" else output_format
                     path = Path(folder) / ("fixture." + extension)
                     path.write_bytes(b"media-fixture")
@@ -46,7 +52,11 @@ class MediaTests(unittest.TestCase):
 
             output = io.StringIO()
             with patch.object(worker.yt_dlp, "YoutubeDL", side_effect=create), patch("shutil.which", return_value="ffmpeg"), \
-                    patch.object(worker, "make_editable", side_effect=lambda path: captured["converted"].append(path.name)), \
+                    patch.object(worker, "make_editable",
+                                 side_effect=lambda path, report=None: captured["converted"].append(path.name)), \
+                    patch.object(worker, "check_media",
+                                 side_effect=lambda path: captured["checked"].append(path.name) or
+                                 (reports.pop(0) if reports else self.CLEAN)), \
                     contextlib.redirect_stdout(output):
                 worker.run({"mode":"download", "url":"https://example.com/video", "folder":folder,
                             "format":output_format, "quality":"1080", "audio_bitrate":bitrate, **(extra or {})})
@@ -101,6 +111,29 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(self.run_worker(extra={"editable":False})["converted"], [])
         self.assertEqual(self.run_worker("mp3")["converted"], [])
 
+    def test_downloads_never_skip_failed_fragments(self):
+        options = self.run_worker()["options"]
+        self.assertFalse(options["skip_unavailable_fragments"])
+        self.assertGreaterEqual(options["fragment_retries"], 10)
+        self.assertGreaterEqual(options["retries"], 10)
+        self.assertFalse(options["continuedl"])
+
+    def test_damaged_download_is_fetched_again_before_repair(self):
+        damaged = {**self.CLEAN, "damaged": True, "gaps": 3}
+        result = self.run_worker(reports=[damaged])
+        self.assertEqual(result["downloads"], 2)
+        self.assertEqual(result["checked"], ["fixture.mp4", "fixture.mp4"])
+        self.assertIn("retrying", [e["event"] for e in result["events"]])
+        self.assertEqual(result["events"][-1]["event"], "complete")
+
+    def test_clean_download_is_fetched_once(self):
+        result = self.run_worker()
+        self.assertEqual(result["downloads"], 1)
+        self.assertNotIn("retrying", [e["event"] for e in result["events"]])
+
+    def test_hosted_download_skips_frame_check(self):
+        self.assertEqual(self.run_worker(extra={"editable": False})["checked"], [])
+
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
 class EditableConversionTests(unittest.TestCase):
@@ -119,6 +152,60 @@ class EditableConversionTests(unittest.TestCase):
             self.assertEqual(worker.probe_streams(path), ("h264", "yuv420p", "aac"))
             self.assertIn('"converting"', output.getvalue())
             self.assertEqual([p.name for p in Path(folder).iterdir()], ["clip.mp4"])
+
+    def make_h264(self, folder, video_filter):
+        """H.264/AAC clip whose frame timestamps are kept exactly as the filter leaves them."""
+        path = Path(folder) / "clip.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=30:duration=3",
+                        "-f", "lavfi", "-i", "sine=duration=3", "-vf", video_filter, "-fps_mode", "passthrough",
+                        "-enc_time_base", "1/1000", "-video_track_timescale", "1000",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)], check=True)
+        return path
+
+    def test_missing_frames_are_detected_and_rebuilt_at_constant_rate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            # Frames 30-44 never arrive: the timestamps jump half a second, like a lost fragment.
+            path = self.make_h264(folder, "select='not(between(n,30,44))'")
+            report = worker.check_media(path)
+            self.assertTrue(report["damaged"])
+            self.assertGreater(report["gaps"], 0)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertTrue(worker.make_editable(path, report))
+            self.assertIn('"timing"', output.getvalue())
+            fixed = worker.check_media(path)
+            self.assertEqual((fixed["gaps"], fixed["uneven"], fixed["errors"]), (0, 0, ""))
+            self.assertEqual(worker.probe_streams(path), ("h264", "yuv420p", "aac"))
+            self.assertEqual(worker.editing_rate(report), 30)  # not the 25 fps the gap averages to
+            self.assertEqual(fixed["frames"], 90)  # every lost frame is filled in, 3 s at 30 fps
+
+    def test_variable_frame_rate_is_converted_to_constant(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.make_h264(folder, r"settb=1/1000,setpts='(N/30+if(mod(N\,2)\,0.01\,0))/TB'")
+            report = worker.check_media(path)
+            self.assertFalse(report["damaged"])
+            self.assertGreater(report["uneven"], 10)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(worker.make_editable(path, report))
+            self.assertEqual(worker.check_media(path)["uneven"], 0)
+
+    def test_truncated_file_is_reported_damaged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.make_h264(folder, "null")
+            path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+            self.assertTrue(worker.check_media(path)["damaged"])
+
+    def test_clean_constant_rate_clip_passes_the_check(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = worker.check_media(self.make_clip(folder, "libx264", "aac"))
+            self.assertEqual((report["damaged"], report["gaps"], report["uneven"], report["errors"]),
+                             (False, 0, 0, ""))
+
+    def test_standard_frame_rates_are_snapped(self):
+        self.assertEqual(worker.editing_rate({"avg_frame_rate": "2997/100"}), Fraction(30000, 1001))
+        self.assertEqual(worker.editing_rate({"avg_frame_rate": "29.6"}), Fraction(30000, 1001))
+        self.assertEqual(worker.editing_rate({"avg_frame_rate": "0/0", "r_frame_rate": "25/1"}), 25)
+        self.assertEqual(worker.editing_rate({"avg_frame_rate": "0/0"}), 30)
+        self.assertEqual(worker.editing_rate({"usual_rate": "30", "avg_frame_rate": "25/1"}), 30)
 
     def test_h264_and_aac_are_left_untouched(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -39,7 +39,7 @@ clipdock download "VIDEO_URL" --keep-codec
 
 Files go to `Downloads` in your current folder unless you set `--output`. A higher MP3 bitrate cannot restore detail missing from the source; choose source audio to avoid another MP3 conversion.
 
-YouTube and Instagram often serve VP9 or AV1 video (even inside `.mp4`) and Opus audio. Editing apps either reject those or import only the audio, so ClipDock picks H.264/AAC when the site offers it at your chosen quality and otherwise converts the finished MP4 with FFmpeg. Streams that are already H.264/AAC are copied untouched. Pass `--keep-codec` to keep the original codecs (smaller files; fine for phones and browsers). The hosted website skips the conversion to save server time.
+YouTube and Instagram often serve VP9 or AV1 video (even inside `.mp4`) and Opus audio. Editing apps either reject those or import only the audio, so ClipDock picks H.264/AAC when the site offers it at your chosen quality and otherwise converts the finished MP4 with FFmpeg. Streams that are already H.264/AAC are copied untouched. Every MP4 is also checked frame by frame: a download with missing or damaged frames is fetched again, and variable-frame-rate video is rebuilt at a constant frame rate, so editors show no black or offline frames. Pass `--keep-codec` to keep the original codecs (smaller files; fine for phones and browsers). The hosted website skips the frame check and conversion to save server time.
 
 ## Prefer buttons?
 

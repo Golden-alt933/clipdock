@@ -166,7 +166,7 @@ def run_job(job_id):
                     job.update({k: event[k] for k in ("title", "creator", "duration", "thumbnail")})
                 elif kind == "progress":
                     job.update(status="downloading", **event)
-                elif kind in ("processing", "converting"):
+                elif kind in ("processing", "converting", "verifying"):
                     job.update(status="processing", speed=None, eta=None)
                 elif kind == "complete":
                     job.update(status="complete", percent=100, finished_at=time.time(), **event)

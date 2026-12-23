@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0 — 2026-12-23
+
+- Fixed MP4s with missing frames that showed as black or "media offline" in DaVinci Resolve and other editors. yt-dlp quietly dropped a video fragment that still failed after 2 retries and joined the rest; downloads now retry 10 times with backoff and fail instead of skipping a fragment.
+- A leftover `.part` file from a cancelled attempt is no longer resumed; every download starts clean.
+- After an MP4 download, ClipDock checks every frame: it decodes the whole file and looks for timestamp gaps. If anything is missing or corrupt, it downloads the video once more.
+- Variable frame rate video (common on Instagram and phone recordings), and any frames still missing, are rebuilt at a constant frame rate (nearest of 23.976/24/25/29.97/30/50/59.94/60) so every frame has exactly one picture in editors. Clean constant-rate H.264/AAC files are still left untouched.
+
 ## 0.12.1 — 2026-11-18
 
 - `clipdock download` without a link now asks you to paste one. Pasted links skip the shell, so unquoted YouTube links with `&` (rejected by PowerShell, split by cmd and bash) no longer fail.
